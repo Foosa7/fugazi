@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import com.fugazi.app.sense.AutoMarker
 import com.fugazi.app.sync.DriveSync
 import com.fugazi.app.ai.Kimi
+import com.fugazi.app.evolve.Gemini
+import com.fugazi.app.evolve.Policy
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.FilterChip
@@ -62,6 +64,20 @@ fun SettingsScreen(
     aiEffort: String,
     onAiModel: (String) -> Unit,
     onAiEffort: (String) -> Unit,
+    geminiKey: String,
+    geminiModel: String,
+    geminiDaily: Boolean,
+    geminiIncludeThoughts: Boolean,
+    evolveBusy: Boolean,
+    evolveError: String?,
+    evolveSummary: String,
+    policy: Policy,
+    onGeminiKey: (String) -> Unit,
+    onGeminiModel: (String) -> Unit,
+    onGeminiDaily: (Boolean) -> Unit,
+    onGeminiIncludeThoughts: (Boolean) -> Unit,
+    onRunEvolve: () -> Unit,
+    onResetPolicy: () -> Unit,
     drive: DriveSync.Status,
     onDriveConnect: () -> Unit,
     onDriveSyncNow: () -> Unit,
@@ -164,6 +180,24 @@ fun SettingsScreen(
             Switch(checked = daily, onCheckedChange = { daily = it; onAiDaily(it) })
         }
         ModelSection(aiModel, aiEffort, onAiModel, onAiEffort)
+
+        HorizontalDivider()
+        EvolveSection(
+            keyInitial = geminiKey,
+            modelInitial = geminiModel,
+            dailyInitial = geminiDaily,
+            includeThoughtsInitial = geminiIncludeThoughts,
+            busy = evolveBusy,
+            error = evolveError,
+            summary = evolveSummary,
+            policy = policy,
+            onSaveKey = onGeminiKey,
+            onModel = onGeminiModel,
+            onDaily = onGeminiDaily,
+            onIncludeThoughts = onGeminiIncludeThoughts,
+            onRunNow = onRunEvolve,
+            onResetPolicy = onResetPolicy,
+        )
     }
 }
 
@@ -294,6 +328,94 @@ private fun ModelSection(model: String, effort: String, onModel: (String) -> Uni
     Text(
         "low is quickest, max is deepest and can take minutes. \"default\" lets the model decide — " +
             "use it if a model rejects the effort setting.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun EvolveSection(
+    keyInitial: String,
+    modelInitial: String,
+    dailyInitial: Boolean,
+    includeThoughtsInitial: Boolean,
+    busy: Boolean,
+    error: String?,
+    summary: String,
+    policy: Policy,
+    onSaveKey: (String) -> Unit,
+    onModel: (String) -> Unit,
+    onDaily: (Boolean) -> Unit,
+    onIncludeThoughts: (Boolean) -> Unit,
+    onRunNow: () -> Unit,
+    onResetPolicy: () -> Unit,
+) {
+    var key by remember { mutableStateOf(keyInitial) }
+    var savedKey by remember { mutableStateOf(keyInitial) }
+    var model by remember { mutableStateOf(modelInitial) }
+    var daily by remember { mutableStateOf(dailyInitial) }
+    var includeThoughts by remember { mutableStateOf(includeThoughtsInitial) }
+    val isPreset = Gemini.PRESETS.any { it.first == model }
+    var custom by remember { mutableStateOf(if (isPreset) "" else model) }
+
+    Text("Evolve (Gemini experiments)", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Uses local app-usage telemetry, habit adherence, and your friction notes (not your diary unless you opt in) " +
+            "to propose small, reversible experiments. Proposals always wait for your tap on Home.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    OutlinedTextField(
+        value = key,
+        onValueChange = { key = it },
+        label = { Text("Gemini API key") },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { onSaveKey(key); savedKey = key.trim() }, enabled = key.trim() != savedKey) { Text("Save key") }
+        if (savedKey.isNotBlank()) Check("Key saved", true)
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Check for experiment proposals daily", Modifier.weight(1f))
+        Switch(checked = daily, onCheckedChange = { daily = it; onDaily(it) })
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Include recent Thoughts (last 3 days)", Modifier.weight(1f))
+        Switch(checked = includeThoughts, onCheckedChange = { includeThoughts = it; onIncludeThoughts(it) })
+    }
+
+    Text("Gemini model", style = MaterialTheme.typography.titleSmall)
+    Gemini.PRESETS.forEach { (id, label) ->
+        Row(Modifier.fillMaxWidth().clickable { model = id; onModel(id) }, verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = model == id, onClick = { model = id; onModel(id) })
+            Text(label)
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = !isPreset, onClick = { if (custom.isNotBlank()) { model = custom.trim(); onModel(model) } })
+        OutlinedTextField(
+            value = custom,
+            onValueChange = { custom = it; if (it.isNotBlank()) { model = it.trim(); onModel(model) } },
+            label = { Text("Other Gemini model id") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = onRunNow, enabled = !busy && savedKey.isNotBlank()) { Text("Run review now") }
+        if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        OutlinedButton(onClick = onResetPolicy) { Text("Reset policy") }
+    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    if (summary.isNotBlank()) {
+        Text("Last review: $summary", style = MaterialTheme.typography.bodySmall)
+    }
+    Text(
+        "Current policy: eval ${policy.evalHour}:00 · reflect ${policy.morningReflectHour}:00 · " +
+            "late ${policy.lateStartHour}:00–${policy.lateEndHour}:00 · radar cooldown ${policy.radarCooldownDays}d · " +
+            "win window ${policy.doWinWindow}d · check-in TTL ${policy.pendingTtlDays}d",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )

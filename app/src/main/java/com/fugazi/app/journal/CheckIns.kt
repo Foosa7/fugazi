@@ -14,6 +14,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.fugazi.app.R
 import com.fugazi.app.ai.Reflector
+import com.fugazi.app.evolve.Evolver
+import com.fugazi.app.evolve.PolicyStore
 import com.fugazi.app.sync.DriveSync
 import com.fugazi.app.sense.AutoMarker
 import com.fugazi.app.sense.Radar
@@ -25,24 +27,26 @@ import java.time.LocalDateTime
 import java.util.concurrent.TimeUnit
 
 /**
- * The day the ladder is judged against. Before 19:00 today isn't over, so a lapse is
+ * The day the ladder is judged against. Before [evalHour] today isn't over, so a lapse is
  * counted through yesterday — otherwise "7 days without vitamin B" would fire at 00:10
  * on a day you still had time to take it.
  */
-fun evalDay(now: LocalDateTime = LocalDateTime.now()): LocalDate =
-    if (now.hour >= EVAL_HOUR) now.toLocalDate() else now.toLocalDate().minusDays(1)
+fun evalDay(now: LocalDateTime = LocalDateTime.now(), evalHour: Int = PolicyStore.current.evalHour): LocalDate =
+    if (now.hour >= evalHour) now.toLocalDate() else now.toLocalDate().minusDays(1)
 
 const val EVAL_HOUR = 19
 
 /** Runs a few times a day: evaluate every habit, notify for anything that fired. */
 class CheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
     override suspend fun doWork(): Result {
+        PolicyStore.init(applicationContext)
         val fired = runChecks(applicationContext)
         Heartbeat.beat(applicationContext)
         fired.forEach { (h, e) -> CheckIns.notify(applicationContext, h, e) }
         // Last, because it's a slow network call and nothing above should wait on it.
         runCatching { Reflector.morning(applicationContext) }
         runCatching { DriveSync.sync(applicationContext) }
+        runCatching { Evolver.maybeDaily(applicationContext) }
         return Result.success()
     }
 }
@@ -54,10 +58,12 @@ class CheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
  */
 suspend fun runChecks(ctx: Context): List<Pair<Habit, Event>> {
     JournalStore.init(ctx)
+    PolicyStore.init(ctx)
     runCatching { SignalCollector.collect(ctx) }
     val status = runCatching { AutoMarker.run(ctx) }.getOrNull()
-    val today = evalDay()
-    val fired = JournalStore.check(today)
+    val policy = PolicyStore.current
+    val today = evalDay(evalHour = policy.evalHour)
+    val fired = JournalStore.check(today, doWinWindow = policy.doWinWindow)
     val habits = JournalStore.habits.value.associateBy { it.id }
     val out = fired.mapNotNull { e -> habits[e.habit]?.let { it to e } }.toMutableList()
     Radar.evaluate(SignalStore.days.value.values, JournalStore.events.value, LocalDate.now())?.let { e ->

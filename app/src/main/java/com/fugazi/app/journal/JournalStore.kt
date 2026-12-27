@@ -66,9 +66,9 @@ object JournalStore {
      * Evaluate every habit and log any new triggers. Returns the ones just fired so the
      * caller can notify. Safe to call often — each rung fires once per lapse.
      */
-    suspend fun check(today: LocalDate = LocalDate.now()): List<Event> {
+    suspend fun check(today: LocalDate = LocalDate.now(), doWinWindow: Int = DO_WIN_WINDOW): List<Event> {
         val evs = _events.value
-        val fired = _habits.value.mapNotNull { h -> nextTrigger(reduce(h, evs, today), evs, today) }
+        val fired = _habits.value.mapNotNull { h -> nextTrigger(reduce(h, evs, today), evs, today, doWinWindow) }
         appendAll(fired)
         return fired
     }

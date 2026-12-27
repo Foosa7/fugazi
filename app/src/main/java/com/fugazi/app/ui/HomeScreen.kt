@@ -50,6 +50,10 @@ import com.fugazi.app.journal.Habit
 import com.fugazi.app.journal.HabitState
 import com.fugazi.app.journal.Kind
 import com.fugazi.app.journal.describe
+import com.fugazi.app.evolve.Experiment
+import com.fugazi.app.evolve.Policy
+import com.fugazi.app.evolve.PolicyStore
+import com.fugazi.app.evolve.Proposal
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.WeekFields
@@ -67,6 +71,9 @@ data class Health(
 fun HomeScreen(
     states: List<HabitState>,
     pending: List<Pair<Habit, Event>>,
+    proposals: List<Proposal>,
+    policy: Policy,
+    allHabitsById: Map<String, Habit>,
     today: LocalDate,
     health: Health,
     onToggle: (Habit, LocalDate) -> Unit,
@@ -74,6 +81,11 @@ fun HomeScreen(
     onSkip: (Habit, LocalDate, String) -> Unit,
     onAnswer: (Event, String) -> Unit,
     onDismiss: (Event) -> Unit,
+    onAcceptProposal: (Proposal) -> Unit,
+    onRejectProposal: (Proposal) -> Unit,
+    onKeepExperiment: (Experiment) -> Unit,
+    onRevertExperiment: (Experiment) -> Unit,
+    onFeedback: (String) -> Unit,
     onOpen: (Habit?) -> Unit,
     onSettings: () -> Unit,
     onExport: () -> Unit,
@@ -82,6 +94,7 @@ fun HomeScreen(
 ) {
     var skipping by remember { mutableStateOf<Pair<Habit, LocalDate>?>(null) }
     var feeling by remember { mutableStateOf<Pair<Habit, LocalDate>?>(null) }
+    var givingFeedback by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
@@ -103,6 +116,24 @@ fun HomeScreen(
                 color = MaterialTheme.colorScheme.primary,
             )
             HealthLine(health, onFixBattery, onFixNotifications)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                AssistChip(onClick = { givingFeedback = true }, label = { Text("Note friction / idea") })
+            }
+        }
+
+        items(proposals, key = { "prop:${it.id}" }) { p ->
+            val targetHabit = p.patch.habitId?.let(allHabitsById::get)
+            val lines = PolicyStore.describePatch(policy, p.patch, targetHabit?.name, targetHabit?.auto?.minutes)
+            ProposalCard(p, lines, onAccept = { onAcceptProposal(p) }, onReject = { onRejectProposal(p) })
+        }
+
+        items(policy.activeExperiments, key = { "exp:${it.id}" }) { exp ->
+            ActiveExperimentCard(
+                exp = exp,
+                today = today,
+                onKeep = { onKeepExperiment(exp) },
+                onRevert = { onRevertExperiment(exp) },
+            )
         }
 
         items(pending, key = { (_, e) -> "${e.habit}:${e.rung}:${e.t}" }) { (h, e) ->
@@ -147,6 +178,15 @@ fun HomeScreen(
             if (reason != null) onSkip(h, d, reason)
             skipping = null
         })
+    }
+
+    if (givingFeedback) {
+        FeedbackDialog(
+            onDone = { text ->
+                if (!text.isNullOrBlank()) onFeedback(text)
+                givingFeedback = false
+            },
+        )
     }
 }
 
@@ -403,3 +443,107 @@ private fun week(today: LocalDate): List<LocalDate> {
 }
 
 private val DOT_SLOT = 34.dp
+
+@Composable
+private fun ProposalCard(
+    p: Proposal,
+    diffLines: List<String>,
+    onAccept: () -> Unit,
+    onReject: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "Experiment proposal · ${p.durationDays} days",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            Text(p.title, style = MaterialTheme.typography.titleMedium)
+            Text(p.rationale, style = MaterialTheme.typography.bodyMedium)
+            if (p.hypothesis.isNotBlank()) {
+                Text("Hypothesis: ${p.hypothesis}", style = MaterialTheme.typography.bodySmall)
+            }
+            diffLines.forEach { line ->
+                Text("• $line", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+            }
+            if (p.metric.isNotBlank()) {
+                Text(
+                    "Measure: ${p.metric}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
+                )
+            }
+            Row {
+                TextButton(onClick = onReject) { Text("Skip") }
+                Spacer(Modifier.weight(1f))
+                Button(onClick = onAccept) { Text("Try for ${p.durationDays}d") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveExperimentCard(
+    exp: Experiment,
+    today: LocalDate,
+    onKeep: () -> Unit,
+    onRevert: () -> Unit,
+) {
+    val ended = today.toString() >= exp.endsAt
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                if (ended) "Experiment ended (${exp.endsAt})" else "Active experiment · until ${exp.endsAt}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(exp.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            if (exp.metric.isNotBlank()) {
+                Text("Measure: ${exp.metric}", style = MaterialTheme.typography.bodySmall)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onRevert) { Text("Revert") }
+                Spacer(Modifier.weight(1f))
+                if (ended) {
+                    Button(onClick = onKeep) { Text("Keep permanently") }
+                } else {
+                    TextButton(onClick = onKeep) { Text("Keep now") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedbackDialog(onDone: (String?) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { onDone(null) },
+        title = { Text("Note friction or an idea") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Saved locally to app-usage.jsonl (backed up to Drive). Gemini uses these notes — not your diary — to propose small experiments.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = { Text("e.g. Check-ins fire too early on weekends…") },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onDone(text.trim()) }, enabled = text.isNotBlank()) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = { onDone(null) }) { Text("Cancel") } },
+    )
+}

@@ -102,7 +102,8 @@ object Reflector {
      */
     suspend fun morning(ctx: Context, now: LocalDateTime = LocalDateTime.now()) {
         init(ctx)
-        if (AiSettings.key(ctx).isBlank() || !AiSettings.daily(ctx) || now.hour < MORNING_HOUR) return
+        val morningHour = com.fugazi.app.evolve.PolicyStore.current.morningReflectHour
+        if (AiSettings.key(ctx).isBlank() || !AiSettings.daily(ctx) || now.hour < morningHour) return
         val yesterday = now.toLocalDate().minusDays(1)
         if (read(yesterday).isNotBlank()) return
         reflect(ctx, yesterday, now).onSuccess { notifyReady(ctx, yesterday, it) }

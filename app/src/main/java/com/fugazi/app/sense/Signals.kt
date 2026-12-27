@@ -82,8 +82,9 @@ object SignalCollector {
     suspend fun collect(ctx: Context, now: LocalDateTime = LocalDateTime.now()) = withContext(Dispatchers.IO) {
         SignalStore.init(ctx)
         val have = SignalStore.days.value
+        val policy = com.fugazi.app.evolve.PolicyStore.current
         val today = now.toLocalDate()
-        val lastComplete = if (now.hour >= LATE_END) today.minusDays(1) else today.minusDays(2)
+        val lastComplete = if (now.hour >= policy.lateEndHour) today.minusDays(1) else today.minusDays(2)
         val lookback = if (have.isEmpty()) FIRST_RUN_DAYS else LOOKBACK_DAYS
         val targets = (0 until lookback).map { lastComplete.minusDays(it.toLong()) }.filter { d ->
             val prev = have[d.toString()] ?: return@filter true
@@ -103,7 +104,7 @@ object SignalCollector {
         val moves = if (granted.isNotEmpty()) runCatching { Movement.days(ctx, source, from, to) }.getOrNull() else null
 
         val out = targets.map { d ->
-            var u = if (hasUsage) runCatching { usage.collectForDay(d, LATE_START, LATE_END) }.getOrNull() else null
+            var u = if (hasUsage) runCatching { usage.collectForDay(d, policy.lateStartHour, policy.lateEndHour) }.getOrNull() else null
             var k = if (hasUsage) Unlocks.day(ctx, d) else null
             // Android keeps detailed app events for only about nine days. Past that a day reads
             // as zero use — which would drag your baseline to nothing — so it's unknown instead.
@@ -150,7 +151,12 @@ object Radar {
     suspend fun message(ctx: Context) = SetupStore(ctx).read().message
 
     /** A new radar trigger, if the numbers call for one. */
-    fun evaluate(signals: Collection<DaySignals>, events: List<Event>, today: LocalDate): Event? {
+    fun evaluate(
+        signals: Collection<DaySignals>,
+        events: List<Event>,
+        today: LocalDate,
+        cooldownDays: Int = com.fugazi.app.evolve.PolicyStore.current.radarCooldownDays,
+    ): Event? {
         val history = signals.mapNotNull { s ->
             val late = s.lateNightMin ?: return@mapNotNull null
             val total = s.screenMin ?: return@mapNotNull null
@@ -158,7 +164,7 @@ object Radar {
         }
         val lastTrip = events.filter { it.habit == ID && it.type == EventType.TRIGGER }
             .mapNotNull { it.date?.let(LocalDate::parse)?.toEpochDay() }.maxOrNull() ?: -1L
-        val r = TripEvaluator.evaluate(history, lastTrip)
+        val r = TripEvaluator.evaluate(history, lastTrip, TripEvaluator.Config(cooldownDays = cooldownDays))
         if (r !is TripEvaluator.Result.Trip) return null
         return Event(t = nowStamp(), habit = ID, type = EventType.TRIGGER, date = today.toString(), rung = 0, text = r.reason)
     }

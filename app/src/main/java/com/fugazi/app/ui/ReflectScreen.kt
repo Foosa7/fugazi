@@ -35,6 +35,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fugazi.app.ai.AiSettings
 import com.fugazi.app.ai.Reflector
+import com.fugazi.app.evolve.AppUsageLog
+import com.fugazi.app.evolve.UsageType
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -45,10 +49,12 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun ReflectScreen(onSettings: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val today = LocalDate.now()
     val days by Reflector.days.collectAsState()
     val version by Reflector.version.collectAsState()
     var day by remember { mutableStateOf(days.firstOrNull() ?: today) }
+    var rated by remember(day) { mutableStateOf<Int?>(null) }
     val hasKey = remember { AiSettings.key(context).isNotBlank() }
     val text = remember(day, version) { Reflector.read(day) }
 
@@ -98,6 +104,27 @@ fun ReflectScreen(onSettings: () -> Unit) {
             text.trim().lines().forEach { line ->
                 if (line.startsWith("#")) Text(line.trimStart('#', ' '), style = MaterialTheme.typography.titleMedium)
                 else if (line.isNotBlank()) Text(line.replace("**", ""), style = MaterialTheme.typography.bodyLarge)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    when (rated) {
+                        1 -> "Noted: helpful"
+                        -1 -> "Noted: less like this"
+                        else -> "Was this helpful?"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (rated == null) {
+                    TextButton(onClick = {
+                        rated = 1
+                        scope.launch { AppUsageLog.record(UsageType.REFLECTION_FEEDBACK, target = day.toString(), value = 1) }
+                    }) { Text("👍 Helpful") }
+                    TextButton(onClick = {
+                        rated = -1
+                        scope.launch { AppUsageLog.record(UsageType.REFLECTION_FEEDBACK, target = day.toString(), value = -1) }
+                    }) { Text("👎 Off") }
+                }
             }
             Text(
                 "Sleep on the questions, then answer them in tomorrow's Thoughts — it reads your answers next time.",

@@ -75,7 +75,12 @@ fun reduce(habit: Habit, events: List<Event>, today: LocalDate): HabitState {
  * mid-lapse isn't also "going well". Each rung fires once per lapse, and reaching a rung
  * never re-fires a lower one.
  */
-fun nextTrigger(state: HabitState, events: List<Event>, today: LocalDate): Event? {
+fun nextTrigger(
+    state: HabitState,
+    events: List<Event>,
+    today: LocalDate,
+    doWinWindow: Int = DO_WIN_WINDOW,
+): Event? {
     val h = state.habit
     if (h.archived) return null
     val mine = events.filter { it.habit == h.id && it.type == EventType.TRIGGER }
@@ -97,11 +102,11 @@ fun nextTrigger(state: HabitState, events: List<Event>, today: LocalDate): Event
         Kind.STATE -> null
         Kind.DO -> {
             val created = LocalDate.parse(h.created)
-            val oldEnough = !created.isAfter(today.minusDays((DO_WIN_WINDOW - 1).toLong()))
-            val need = ceil(DO_WIN_WINDOW * h.target.times.toDouble() / h.target.days).toInt()
-            val got = state.done.count { it > today.minusDays(DO_WIN_WINDOW.toLong()) && it <= today }
-            val recent = firedSince(today.minusDays(DO_WIN_WINDOW.toLong())) { it.rung == WIN_RUNG }
-            if (oldEnough && got >= need && !recent) trigger(h, today, WIN_RUNG, DO_WIN_WINDOW) else null
+            val oldEnough = !created.isAfter(today.minusDays((doWinWindow - 1).toLong()))
+            val need = ceil(doWinWindow * h.target.times.toDouble() / h.target.days).toInt()
+            val got = state.done.count { it > today.minusDays(doWinWindow.toLong()) && it <= today }
+            val recent = firedSince(today.minusDays(doWinWindow.toLong())) { it.rung == WIN_RUNG }
+            if (oldEnough && got >= need && !recent) trigger(h, today, WIN_RUNG, doWinWindow) else null
         }
         Kind.AVOID -> {
             val milestone = AVOID_WIN_MILESTONES.lastOrNull { it <= state.lapse } ?: return null
@@ -113,7 +118,11 @@ fun nextTrigger(state: HabitState, events: List<Event>, today: LocalDate): Event
 }
 
 /** Triggers still waiting for an answer, newest first. */
-fun pendingTriggers(events: List<Event>, today: LocalDate): List<Event> {
+fun pendingTriggers(
+    events: List<Event>,
+    today: LocalDate,
+    pendingTtlDays: Long = PENDING_TTL_DAYS,
+): List<Event> {
     val open = mutableListOf<Event>()
     for (e in events) {
         when (e.type) {
@@ -122,7 +131,7 @@ fun pendingTriggers(events: List<Event>, today: LocalDate): List<Event> {
             else -> Unit
         }
     }
-    val cutoff = today.minusDays(PENDING_TTL_DAYS)
+    val cutoff = today.minusDays(pendingTtlDays)
     return open.filter { e -> e.date?.let(LocalDate::parse)?.let { it > cutoff } == true }.reversed()
 }
 

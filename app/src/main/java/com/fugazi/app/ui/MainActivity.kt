@@ -45,6 +45,12 @@ import com.fugazi.app.sync.DriveSync
 import com.fugazi.app.sync.SyncWorker
 import com.google.android.gms.auth.api.identity.Identity
 import com.fugazi.app.ai.Reflector
+import com.fugazi.app.evolve.AppUsageLog
+import com.fugazi.app.evolve.Evolver
+import com.fugazi.app.evolve.GeminiSettings
+import com.fugazi.app.evolve.PolicyStore
+import com.fugazi.app.evolve.ProposalStatus
+import com.fugazi.app.evolve.UsageType
 import com.fugazi.app.journal.Event
 import com.fugazi.app.journal.EventType
 import com.fugazi.app.journal.Habit
@@ -144,11 +150,21 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
     val snackbar = remember { SnackbarHostState() }
     val habits by JournalStore.habits.collectAsState()
     val events by JournalStore.events.collectAsState()
+    val policy by PolicyStore.policy.collectAsState()
+    val proposals by PolicyStore.proposals.collectAsState()
+    val evolveBusy by Evolver.busy.collectAsState()
+    val evolveError by Evolver.lastError.collectAsState()
+    var evolveSummary by remember { mutableStateOf(GeminiSettings.lastSummary(context)) }
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     var tab by rememberSaveable { mutableIntStateOf(startTab) }
     val resumes = rememberResumeCount()
     val driveStatus by DriveSync.status.collectAsState()
     LaunchedEffect(resumes) { DriveSync.refreshStatus(context) }
+
+    val tabNames = listOf("habits", "thoughts", "reflect")
+    LaunchedEffect(tab) {
+        AppUsageLog.record(UsageType.TAB_OPEN, target = tabNames.getOrElse(tab) { "unknown" })
+    }
 
     // Opening the app runs the same check the background worker does, so a check-in is
     // never only as fresh as the last time Android let the worker run. It deliberately
@@ -168,7 +184,9 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
     val active = habits.filter { !it.archived }
     val states = active.map { reduce(it, events, today) }
     val byId = habits.associateBy { it.id } + (Radar.ID to Radar.habit(radarMessage))
-    val pending = pendingTriggers(events, today).mapNotNull { e -> byId[e.habit]?.takeIf { !it.archived }?.let { it to e } }
+    val pending = pendingTriggers(events, today, policy.pendingTtlDays.toLong())
+        .mapNotNull { e -> byId[e.habit]?.takeIf { !it.archived }?.let { it to e } }
+    val pendingProposals = proposals.filter { it.status == ProposalStatus.PENDING }
     val health = remember(resumes, events.size) {
         Health(
             lastCheckMs = Heartbeat.last(context),
@@ -206,6 +224,9 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
                 else HomeScreen(
                     states = states,
                     pending = pending,
+                    proposals = pendingProposals,
+                    policy = policy,
+                    allHabitsById = byId,
                     today = today,
                     health = health,
                     onToggle = { h, d ->
@@ -231,9 +252,40 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
                     },
                     onAnswer = { e, text ->
                         log(Event(t = nowStamp(), habit = e.habit, type = EventType.ANSWER, date = today.toString(), rung = e.rung, text = text))
+                        scope.launch { AppUsageLog.record(UsageType.CHECKIN_ANSWER, target = e.habit, value = e.rung) }
                     },
                     onDismiss = { e ->
                         log(Event(t = nowStamp(), habit = e.habit, type = EventType.DISMISS, date = today.toString(), rung = e.rung))
+                        scope.launch { AppUsageLog.record(UsageType.CHECKIN_DISMISS, target = e.habit, value = e.rung) }
+                    },
+                    onAcceptProposal = { p ->
+                        scope.launch {
+                            PolicyStore.acceptProposal(p, today)
+                                .onSuccess { snackbar.showSnackbar("Experiment started: ${it.title}") }
+                                .onFailure { snackbar.showSnackbar(it.message ?: "Could not apply proposal") }
+                        }
+                    },
+                    onRejectProposal = { p ->
+                        scope.launch { PolicyStore.rejectProposal(p, today) }
+                    },
+                    onKeepExperiment = { exp ->
+                        scope.launch {
+                            PolicyStore.keepExperiment(exp.id)
+                            snackbar.showSnackbar("Kept: ${exp.title}")
+                        }
+                    },
+                    onRevertExperiment = { exp ->
+                        scope.launch {
+                            PolicyStore.revertExperiment(exp.id, today)
+                                .onSuccess { snackbar.showSnackbar("Reverted: ${exp.title}") }
+                                .onFailure { snackbar.showSnackbar(it.message ?: "Could not revert") }
+                        }
+                    },
+                    onFeedback = { text ->
+                        scope.launch {
+                            AppUsageLog.record(UsageType.FEEDBACK, text = text, day = today)
+                            snackbar.showSnackbar("Saved to app-usage.jsonl")
+                        }
                     },
                     onOpen = { h -> screen = Screen.Edit(h?.id) },
                     onSettings = { screen = Screen.Settings },
@@ -242,6 +294,7 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
                             context,
                             JournalStore.exportText() +
                                 "## signals.jsonl\n" + SignalStore.exportText() +
+                                "## app-usage.jsonl\n" + AppUsageLog.exportText() +
                                 "## thoughts\n" + ThoughtStore.exportText(),
                         )
                     },
@@ -279,6 +332,34 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
                         aiEffort = AiSettings.effort(context),
                         onAiModel = { AiSettings.setModel(context, it) },
                         onAiEffort = { AiSettings.setEffort(context, it) },
+                        geminiKey = GeminiSettings.key(context),
+                        geminiModel = GeminiSettings.model(context),
+                        geminiDaily = GeminiSettings.daily(context),
+                        geminiIncludeThoughts = GeminiSettings.includeThoughts(context),
+                        evolveBusy = evolveBusy,
+                        evolveError = evolveError,
+                        evolveSummary = evolveSummary,
+                        policy = policy,
+                        onGeminiKey = { GeminiSettings.setKey(context, it) },
+                        onGeminiModel = { GeminiSettings.setModel(context, it) },
+                        onGeminiDaily = { GeminiSettings.setDaily(context, it) },
+                        onGeminiIncludeThoughts = { GeminiSettings.setIncludeThoughts(context, it) },
+                        onRunEvolve = {
+                            scope.launch {
+                                Evolver.run(context, today).onSuccess { res ->
+                                    evolveSummary = res.summary
+                                    val msg = if (res.proposals.isEmpty()) "Review done — no changes proposed."
+                                    else "Review done — ${res.proposals.size} proposal(s) on Home."
+                                    snackbar.showSnackbar(msg)
+                                }
+                            }
+                        },
+                        onResetPolicy = {
+                            scope.launch {
+                                PolicyStore.resetDefaults()
+                                snackbar.showSnackbar("Policy reset to defaults")
+                            }
+                        },
                         drive = driveStatus,
                         onDriveConnect = onConnectDrive,
                         onDriveSyncNow = { scope.launch { DriveSync.sync(context) } },
