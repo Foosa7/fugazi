@@ -56,6 +56,10 @@ fun SettingsScreen(
     onConnect: () -> Unit,
     onOpenHealthConnect: () -> Unit,
     onOpenUsageAccess: () -> Unit,
+    aiProvider: String,
+    aiGeminiModel: String,
+    onAiProvider: (String) -> Unit,
+    onAiGeminiModel: (String) -> Unit,
     aiKey: String,
     aiDaily: Boolean,
     onAiKey: (String) -> Unit,
@@ -66,6 +70,7 @@ fun SettingsScreen(
     onAiEffort: (String) -> Unit,
     geminiKey: String,
     geminiModel: String,
+    geminiThinkingLevel: String,
     geminiDaily: Boolean,
     geminiIncludeThoughts: Boolean,
     evolveBusy: Boolean,
@@ -74,6 +79,7 @@ fun SettingsScreen(
     policy: Policy,
     onGeminiKey: (String) -> Unit,
     onGeminiModel: (String) -> Unit,
+    onGeminiThinkingLevel: (String) -> Unit,
     onGeminiDaily: (Boolean) -> Unit,
     onGeminiIncludeThoughts: (Boolean) -> Unit,
     onRunEvolve: () -> Unit,
@@ -86,9 +92,12 @@ fun SettingsScreen(
     onDriveDisconnect: () -> Unit,
     onBack: () -> Unit,
 ) {
+    var provider by remember { mutableStateOf(aiProvider) }
     var key by remember { mutableStateOf(aiKey) }
     var daily by remember { mutableStateOf(aiDaily) }
     var savedKey by remember { mutableStateOf(aiKey) }
+    var savedGeminiKey by remember { mutableStateOf(geminiKey) }
+    var reflectGeminiModel by remember { mutableStateOf(aiGeminiModel) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -157,42 +166,81 @@ fun SettingsScreen(
         DriveSection(drive, onDriveConnect, onDriveSyncNow, onDriveKeepPhone, onDriveRestore, onDriveDisconnect)
 
         HorizontalDivider()
-        Text("Reflection (Kimi K3)", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Your last two weeks — habits, what the phone saw, and what you wrote — are sent to " +
-                "Moonshot's Kimi API when a reflection runs. The key stays on this phone.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        OutlinedTextField(
-            value = key,
-            onValueChange = { key = it },
-            label = { Text("API key") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { onAiKey(key); savedKey = key.trim() }, enabled = key.trim() != savedKey) { Text("Save key") }
-            if (savedKey.isNotBlank()) Check("Key saved", true)
+        Text("Reflection & reading", style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = provider != "kimi",
+                onClick = { provider = "gemini"; onAiProvider("gemini") },
+                label = { Text("Gemini") },
+            )
+            FilterChip(
+                selected = provider == "kimi",
+                onClick = { provider = "kimi"; onAiProvider("kimi") },
+                label = { Text("Kimi") },
+            )
+        }
+        if (provider != "kimi") {
+            Text(
+                "Your last two weeks — habits, what the phone saw, and what you wrote — are sent to " +
+                    "Google's Gemini API when a reflection runs. Uses the same Gemini key as Evolve below.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (savedGeminiKey.isNotBlank()) {
+                Check("Using saved Gemini API key", true)
+            } else {
+                Text(
+                    "Add your Gemini API key in Evolve below to enable reflections.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            GeminiModelPicker(
+                label = "Reflection model",
+                model = reflectGeminiModel,
+                onModel = { reflectGeminiModel = it; onAiGeminiModel(it) },
+            )
+        } else {
+            Text(
+                "Your last two weeks — habits, what the phone saw, and what you wrote — are sent to " +
+                    "Moonshot's Kimi API when a reflection runs. The key stays on this phone.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedTextField(
+                value = key,
+                onValueChange = { key = it },
+                label = { Text("API key") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onAiKey(key); savedKey = key.trim() }, enabled = key.trim() != savedKey) { Text("Save key") }
+                if (savedKey.isNotBlank()) Check("Key saved", true)
+            }
+            ModelSection(aiModel, aiEffort, onAiModel, onAiEffort)
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Read yesterday back to me each morning", Modifier.weight(1f))
             Switch(checked = daily, onCheckedChange = { daily = it; onAiDaily(it) })
         }
-        ModelSection(aiModel, aiEffort, onAiModel, onAiEffort)
 
         HorizontalDivider()
         EvolveSection(
             keyInitial = geminiKey,
             modelInitial = geminiModel,
+            thinkingLevelInitial = geminiThinkingLevel,
             dailyInitial = geminiDaily,
             includeThoughtsInitial = geminiIncludeThoughts,
             busy = evolveBusy,
             error = evolveError,
             summary = evolveSummary,
             policy = policy,
-            onSaveKey = onGeminiKey,
+            onSaveKey = {
+                savedGeminiKey = it.trim()
+                onGeminiKey(it)
+            },
             onModel = onGeminiModel,
+            onThinkingLevel = onGeminiThinkingLevel,
             onDaily = onGeminiDaily,
             onIncludeThoughts = onGeminiIncludeThoughts,
             onRunNow = onRunEvolve,
@@ -334,9 +382,36 @@ private fun ModelSection(model: String, effort: String, onModel: (String) -> Uni
 }
 
 @Composable
+private fun GeminiModelPicker(label: String, model: String, onModel: (String) -> Unit) {
+    var current by remember(model) { mutableStateOf(model) }
+    val isPreset = Gemini.PRESETS.any { it.first == current }
+    var custom by remember { mutableStateOf(if (isPreset) "" else current) }
+
+    Text(label, style = MaterialTheme.typography.titleSmall)
+    Gemini.PRESETS.forEach { (id, desc) ->
+        Row(Modifier.fillMaxWidth().clickable { current = id; onModel(id) }, verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = current == id, onClick = { current = id; onModel(id) })
+            Text(desc)
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = !isPreset, onClick = { if (custom.isNotBlank()) { current = custom.trim(); onModel(current) } })
+        OutlinedTextField(
+            value = custom,
+            onValueChange = { custom = it; if (it.isNotBlank()) { current = it.trim(); onModel(current) } },
+            label = { Text("Other Gemini model id") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun EvolveSection(
     keyInitial: String,
     modelInitial: String,
+    thinkingLevelInitial: String,
     dailyInitial: Boolean,
     includeThoughtsInitial: Boolean,
     busy: Boolean,
@@ -345,6 +420,7 @@ private fun EvolveSection(
     policy: Policy,
     onSaveKey: (String) -> Unit,
     onModel: (String) -> Unit,
+    onThinkingLevel: (String) -> Unit,
     onDaily: (Boolean) -> Unit,
     onIncludeThoughts: (Boolean) -> Unit,
     onRunNow: () -> Unit,
@@ -353,10 +429,9 @@ private fun EvolveSection(
     var key by remember { mutableStateOf(keyInitial) }
     var savedKey by remember { mutableStateOf(keyInitial) }
     var model by remember { mutableStateOf(modelInitial) }
+    var thinking by remember { mutableStateOf(thinkingLevelInitial) }
     var daily by remember { mutableStateOf(dailyInitial) }
     var includeThoughts by remember { mutableStateOf(includeThoughtsInitial) }
-    val isPreset = Gemini.PRESETS.any { it.first == model }
-    var custom by remember { mutableStateOf(if (isPreset) "" else model) }
 
     Text("Evolve (Gemini experiments)", style = MaterialTheme.typography.titleMedium)
     Text(
@@ -385,23 +460,27 @@ private fun EvolveSection(
         Switch(checked = includeThoughts, onCheckedChange = { includeThoughts = it; onIncludeThoughts(it) })
     }
 
-    Text("Gemini model", style = MaterialTheme.typography.titleSmall)
-    Gemini.PRESETS.forEach { (id, label) ->
-        Row(Modifier.fillMaxWidth().clickable { model = id; onModel(id) }, verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = model == id, onClick = { model = id; onModel(id) })
-            Text(label)
+    GeminiModelPicker(
+        label = "Experiment model",
+        model = model,
+        onModel = { model = it; onModel(it) },
+    )
+
+    Text("Gemini thinking level (shared)", style = MaterialTheme.typography.titleSmall)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Gemini.THINKING_LEVELS.forEach { level ->
+            FilterChip(
+                selected = thinking == level,
+                onClick = { thinking = level; onThinkingLevel(level) },
+                label = { Text(level) },
+            )
         }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(selected = !isPreset, onClick = { if (custom.isNotBlank()) { model = custom.trim(); onModel(model) } })
-        OutlinedTextField(
-            value = custom,
-            onValueChange = { custom = it; if (it.isNotBlank()) { model = it.trim(); onModel(model) } },
-            label = { Text("Other Gemini model id") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
+    Text(
+        "\"default\" lets each model use its own default. Higher levels think deeper and take longer; unsupported levels fall back automatically.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = onRunNow, enabled = !busy && savedKey.isNotBlank()) { Text("Run review now") }

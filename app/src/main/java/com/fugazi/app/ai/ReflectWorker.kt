@@ -28,10 +28,11 @@ class ReflectWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Reflecting", NotificationManager.IMPORTANCE_LOW),
         )
+        val who = if (AiSettings.provider(ctx) == AiSettings.PROVIDER_KIMI) "Kimi" else "Gemini"
         val n = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_radar)
             .setContentTitle("Reading your day…")
-            .setContentText("Kimi is thinking. This can take a few minutes.")
+            .setContentText("$who is thinking. This can take a few minutes.")
             .setProgress(0, 0, true)
             .setOngoing(true)
             .build()

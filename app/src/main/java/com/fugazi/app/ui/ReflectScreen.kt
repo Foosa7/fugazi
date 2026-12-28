@@ -55,7 +55,9 @@ fun ReflectScreen(onSettings: () -> Unit) {
     val version by Reflector.version.collectAsState()
     var day by remember { mutableStateOf(days.firstOrNull() ?: today) }
     var rated by remember(day) { mutableStateOf<Int?>(null) }
-    val hasKey = remember { AiSettings.key(context).isNotBlank() }
+    val provider = remember { AiSettings.provider(context) }
+    val providerName = if (provider == AiSettings.PROVIDER_KIMI) "Kimi" else "Gemini"
+    val hasKey = remember { AiSettings.hasReflectKey(context) }
     val text = remember(day, version) { Reflector.read(day) }
 
     // The reflection runs as a background job, so it survives leaving this tab or the app.
@@ -82,7 +84,7 @@ fun ReflectScreen(onSettings: () -> Unit) {
         )
 
         if (!hasKey) {
-            Text("Add a Kimi API key in Settings and fugazi will read your days back to you each morning.")
+            Text("Add a $providerName API key in Settings and fugazi will read your days back to you each morning.")
             Button(onClick = onSettings) { Text("Open Settings") }
             return@Column
         }
@@ -95,7 +97,7 @@ fun ReflectScreen(onSettings: () -> Unit) {
             if (busy) CircularProgressIndicator(Modifier.padding(start = 8.dp))
         }
         if (busy) Text(
-            "Kimi is reading your day — this can take a few minutes. You can leave; you'll get a notification when it's ready.",
+            "$providerName is reading your day — this can take a few minutes. You can leave; you'll get a notification when it's ready.",
             style = MaterialTheme.typography.bodySmall,
         )
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

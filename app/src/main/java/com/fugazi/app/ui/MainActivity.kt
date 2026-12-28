@@ -324,6 +324,10 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
                                 Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                             )
                         },
+                        aiProvider = AiSettings.provider(context),
+                        aiGeminiModel = AiSettings.geminiModel(context),
+                        onAiProvider = { AiSettings.setProvider(context, it) },
+                        onAiGeminiModel = { AiSettings.setGeminiModel(context, it) },
                         aiKey = AiSettings.key(context),
                         aiDaily = AiSettings.daily(context),
                         onAiKey = { AiSettings.setKey(context, it) },
@@ -334,6 +338,7 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
                         onAiEffort = { AiSettings.setEffort(context, it) },
                         geminiKey = GeminiSettings.key(context),
                         geminiModel = GeminiSettings.model(context),
+                        geminiThinkingLevel = GeminiSettings.thinkingLevel(context),
                         geminiDaily = GeminiSettings.daily(context),
                         geminiIncludeThoughts = GeminiSettings.includeThoughts(context),
                         evolveBusy = evolveBusy,
@@ -342,6 +347,7 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
                         policy = policy,
                         onGeminiKey = { GeminiSettings.setKey(context, it) },
                         onGeminiModel = { GeminiSettings.setModel(context, it) },
+                        onGeminiThinkingLevel = { GeminiSettings.setThinkingLevel(context, it) },
                         onGeminiDaily = { GeminiSettings.setDaily(context, it) },
                         onGeminiIncludeThoughts = { GeminiSettings.setIncludeThoughts(context, it) },
                         onRunEvolve = {

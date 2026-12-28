@@ -79,16 +79,48 @@ object Kimi {
     }
 }
 
-/** The key lives only in this app's private storage on the phone — never in the source or the APK. */
+/** The keys live only in this app's private storage on the phone — never in the source or the APK. */
 object AiSettings {
+    const val PROVIDER_GEMINI = "gemini"
+    const val PROVIDER_KIMI = "kimi"
+
     private const val PREFS = "ai"
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /**
+     * Which model provider reads and reflects on your days.
+     * Defaults to Gemini unless you already have a Kimi key saved with no Gemini key.
+     */
+    fun provider(ctx: Context): String {
+        val saved = prefs(ctx).getString("provider", null)
+        if (saved == PROVIDER_GEMINI || saved == PROVIDER_KIMI) return saved
+        val hasKimi = key(ctx).isNotBlank()
+        val hasGemini = com.fugazi.app.evolve.GeminiSettings.key(ctx).isNotBlank()
+        return if (hasKimi && !hasGemini) PROVIDER_KIMI else PROVIDER_GEMINI
+    }
+
+    fun setProvider(ctx: Context, provider: String) {
+        val p = if (provider == PROVIDER_KIMI) PROVIDER_KIMI else PROVIDER_GEMINI
+        prefs(ctx).edit().putString("provider", p).apply()
+    }
+
+    fun hasReflectKey(ctx: Context): Boolean = when (provider(ctx)) {
+        PROVIDER_KIMI -> key(ctx).isNotBlank()
+        else -> com.fugazi.app.evolve.GeminiSettings.key(ctx).isNotBlank()
+    }
 
     fun key(ctx: Context): String = prefs(ctx).getString("key", "").orEmpty()
     fun setKey(ctx: Context, key: String) = prefs(ctx).edit().putString("key", key.trim()).apply()
 
     fun model(ctx: Context): String = prefs(ctx).getString("model", null)?.ifBlank { null } ?: Kimi.DEFAULT_MODEL
     fun setModel(ctx: Context, model: String) = prefs(ctx).edit().putString("model", model.trim()).apply()
+
+    /** Optional separate Gemini model for long reflections; falls back to the Evolve model. */
+    fun geminiModel(ctx: Context): String =
+        prefs(ctx).getString("gemini_model", null)?.ifBlank { null } ?: com.fugazi.app.evolve.GeminiSettings.model(ctx)
+
+    fun setGeminiModel(ctx: Context, model: String) =
+        prefs(ctx).edit().putString("gemini_model", model.trim()).apply()
 
     /** K3 at "high" by default: "max" can take minutes, and a day's reflection doesn't need it. */
     fun effort(ctx: Context): String = prefs(ctx).getString("effort", "high")!!

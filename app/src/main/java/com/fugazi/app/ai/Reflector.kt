@@ -68,16 +68,30 @@ object Reflector {
         mutex.withLock {
             init(ctx)
             JournalStore.init(ctx); SignalStore.init(ctx); ThoughtStore.init(ctx)
-            val key = AiSettings.key(ctx)
-            if (key.isBlank()) return@withLock Result.failure(IllegalStateException("Add a Kimi API key in Settings first."))
 
-            val model = AiSettings.model(ctx)
-            val effort = AiSettings.effort(ctx)
+            val provider = AiSettings.provider(ctx)
+            val prompt = userTurn(ctx, day, now)
             val started = System.currentTimeMillis()
-            val answer = Kimi.chat(key, model, effort, SYSTEM, userTurn(ctx, day, now)).getOrElse { return@withLock Result.failure(it) }
+            val modelLabel: String
+            val answer = if (provider == AiSettings.PROVIDER_KIMI) {
+                val key = AiSettings.key(ctx)
+                if (key.isBlank()) return@withLock Result.failure(IllegalStateException("Add a Kimi API key in Settings first."))
+                val model = AiSettings.model(ctx)
+                val effort = AiSettings.effort(ctx)
+                modelLabel = "$model · $effort"
+                Kimi.chat(key, model, effort, SYSTEM, prompt).getOrElse { return@withLock Result.failure(it) }
+            } else {
+                val key = com.fugazi.app.evolve.GeminiSettings.key(ctx)
+                if (key.isBlank()) return@withLock Result.failure(IllegalStateException("Add a Gemini API key in Settings first."))
+                val model = AiSettings.geminiModel(ctx)
+                val thinking = com.fugazi.app.evolve.GeminiSettings.thinkingLevel(ctx)
+                modelLabel = if (thinking == "default") model else "$model · $thinking"
+                com.fugazi.app.evolve.Gemini.generateText(key, model, SYSTEM, prompt, thinkingLevel = thinking)
+                    .getOrElse { return@withLock Result.failure(it) }
+            }
             val secs = (System.currentTimeMillis() - started) / 1000
             // Which model wrote it, so reflections from different models can be compared later.
-            val reflection = answer.substringBefore(NOTES_MARK).trim() + "\n\n— $model · $effort · ${secs}s"
+            val reflection = answer.substringBefore(NOTES_MARK).trim() + "\n\n— $modelLabel · ${secs}s"
             val notes = answer.substringAfter(NOTES_MARK, "").trim()
             withContext(Dispatchers.IO) {
                 // Reflecting on a day again keeps the earlier version, in ai/earlier/.
@@ -103,7 +117,7 @@ object Reflector {
     suspend fun morning(ctx: Context, now: LocalDateTime = LocalDateTime.now()) {
         init(ctx)
         val morningHour = com.fugazi.app.evolve.PolicyStore.current.morningReflectHour
-        if (AiSettings.key(ctx).isBlank() || !AiSettings.daily(ctx) || now.hour < morningHour) return
+        if (!AiSettings.hasReflectKey(ctx) || !AiSettings.daily(ctx) || now.hour < morningHour) return
         val yesterday = now.toLocalDate().minusDays(1)
         if (read(yesterday).isNotBlank()) return
         reflect(ctx, yesterday, now).onSuccess { notifyReady(ctx, yesterday, it) }

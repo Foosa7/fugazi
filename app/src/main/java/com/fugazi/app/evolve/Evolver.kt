@@ -76,9 +76,10 @@ object Evolver {
                 }
 
                 val model = GeminiSettings.model(ctx)
+                val thinking = GeminiSettings.thinkingLevel(ctx)
                 val includeThoughts = GeminiSettings.includeThoughts(ctx)
                 val prompt = buildPrompt(today, includeThoughts)
-                val raw = Gemini.generateJson(key, model, SYSTEM, prompt, RESPONSE_SCHEMA)
+                val raw = Gemini.generateJson(key, model, SYSTEM, prompt, RESPONSE_SCHEMA, thinkingLevel = thinking)
                     .getOrElse {
                         _lastError.value = it.message ?: "Evolution review failed"
                         return@withLock Result.failure(it)
