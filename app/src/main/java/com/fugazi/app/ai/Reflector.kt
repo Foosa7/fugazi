@@ -146,8 +146,25 @@ object Reflector {
             if (past.isNotEmpty()) append("# What you wrote on the days before\n").append(past.joinToString("\n\n")).append("\n\n")
             append("# The last ").append(WINDOW).append(" days, oldest first\n").append(timeline).append('\n')
             // Today's phone numbers are only filed once the day ends, so give it the music so far.
-            if (partial) MediaLog.read(ctx, day)?.takeIf { it.started > 0 }?.let { m ->
-                append("Music so far today: skipped ${m.skipped} of ${m.started} songs, ${m.longForm} long plays.\n\n")
+            if (partial) MediaLog.read(ctx, day)?.takeIf { it.started > 0 || it.playMs > 0L }?.let { m ->
+                val played = com.fugazi.app.sense.MusicStore.formatDuration(m.playMs)
+                append("Music so far today: skipped ${m.skipped} of ${m.started} songs, ${m.longForm} long plays, $played played.\n\n")
+            }
+            val weekFrom = com.fugazi.app.sense.MusicStore.weekStart(day)
+            val weekMusic = com.fugazi.app.sense.MusicStore.summarize(
+                com.fugazi.app.sense.MusicStore.plays.value,
+                weekFrom,
+                day,
+                topLimit = 5,
+            )
+            if (weekMusic.topSongs.isNotEmpty()) {
+                append("# Most played songs this week (from $weekFrom)\n")
+                append("Total: ${com.fugazi.app.sense.MusicStore.formatDuration(weekMusic.totalPlayedMs)} · ${weekMusic.plays} plays · ${weekMusic.skips} skips (${weekMusic.skipRatePct}%)\n")
+                weekMusic.topSongs.forEachIndexed { idx, s ->
+                    val by = if (s.artist.isNotBlank()) " — ${s.artist}" else ""
+                    append("${idx + 1}. ${s.title}$by (${s.plays}×, ${com.fugazi.app.sense.MusicStore.formatDuration(s.totalPlayedMs)})\n")
+                }
+                append('\n')
             }
             if (states.isNotEmpty()) {
                 append("# Their north star\n")

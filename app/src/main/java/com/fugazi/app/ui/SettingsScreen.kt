@@ -155,8 +155,9 @@ fun SettingsScreen(
         HorizontalDivider()
         Text("Music", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Counts songs started and skipped, and long plays like podcasts. Android calls this " +
-                "notification access; fugazi never reads your notifications or records what you play.",
+            "Reads active media sessions (Spotify, YouTube Music, etc.) to record songs, artists, " +
+                "play time, skips, and your most played songs of the week. Android calls this " +
+                "notification access; fugazi never reads your message notifications.",
             style = MaterialTheme.typography.bodySmall,
         )
         Check("Media access", musicAccess)

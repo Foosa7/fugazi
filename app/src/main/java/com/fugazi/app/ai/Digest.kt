@@ -159,7 +159,10 @@ object Digest {
             s.unlocks?.let { "$it unlocks" },
             s.steps?.let { "$it steps" },
             s.longestWalkMin?.takeIf { it > 0 }?.let { "longest walk $it min" },
-            s.tracks?.takeIf { it > 0 }?.let { "skipped ${s.skips ?: 0} of $it songs, ${s.longForm ?: 0} long plays" },
+            s.tracks?.takeIf { it > 0 }?.let {
+                val dur = s.musicMin?.takeIf { m -> m > 0 }?.let { m -> ", ${m}m played" }.orEmpty()
+                "skipped ${s.skips ?: 0} of $it songs, ${s.longForm ?: 0} long plays$dur"
+            },
         )
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }

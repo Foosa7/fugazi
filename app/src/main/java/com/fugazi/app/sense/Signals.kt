@@ -42,6 +42,7 @@ data class DaySignals(
     val tracks: Int? = null,
     val skips: Int? = null,
     val longForm: Int? = null,
+    val musicMin: Long? = null,
     val t: String = "",
 )
 
@@ -125,6 +126,7 @@ object SignalCollector {
                 tracks = m?.started,
                 skips = m?.skipped,
                 longForm = m?.longForm,
+                musicMin = m?.playMs?.takeIf { it > 0L }?.let { it / 60_000L },
                 t = nowStamp(),
             )
         }

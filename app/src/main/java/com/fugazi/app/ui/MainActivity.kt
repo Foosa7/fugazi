@@ -64,6 +64,7 @@ import com.fugazi.app.journal.reduce
 import com.fugazi.app.data.UsageRepository
 import com.fugazi.app.sense.AutoMarker
 import com.fugazi.app.sense.MediaLog
+import com.fugazi.app.sense.MusicStore
 import com.fugazi.app.sense.Radar
 import com.fugazi.app.sense.SignalStore
 import com.fugazi.app.journal.ThoughtStore
@@ -115,7 +116,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             FugaziTheme {
                 App(
-                    startTab = if (intent.getBooleanExtra(Reflector.EXTRA_OPEN_REFLECT, false)) 2 else 0,
+                    startTab = if (intent.getBooleanExtra(Reflector.EXTRA_OPEN_REFLECT, false)) 3 else 0,
                     onAskNotifications = ::askNotifications,
                     onAskHealth = { requestHealth.launch(Sleep.wantedPermissions(this)) },
                     onConnectDrive = ::connectDrive,
@@ -161,7 +162,7 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
     val driveStatus by DriveSync.status.collectAsState()
     LaunchedEffect(resumes) { DriveSync.refreshStatus(context) }
 
-    val tabNames = listOf("habits", "thoughts", "reflect")
+    val tabNames = listOf("habits", "thoughts", "music", "reflect")
     LaunchedEffect(tab) {
         AppUsageLog.record(UsageType.TAB_OPEN, target = tabNames.getOrElse(tab) { "unknown" })
     }
@@ -204,7 +205,7 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
         bottomBar = {
             if (screen == Screen.Home) {
                 NavigationBar {
-                    listOf("Habits" to "✓", "Thoughts" to "✎", "Reflect" to "✦").forEachIndexed { i, (label, glyph) ->
+                    listOf("Habits" to "✓", "Thoughts" to "✎", "Music" to "♫", "Reflect" to "✦").forEachIndexed { i, (label, glyph) ->
                         NavigationBarItem(
                             selected = tab == i,
                             onClick = { tab = i },
@@ -219,9 +220,18 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
         // Consumed so the Thoughts page, which pads for the keyboard, doesn't also count the nav bar.
         Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             when (val s = screen) {
-                Screen.Home -> if (tab == 1) ThoughtsScreen()
-                else if (tab == 2) ReflectScreen(onSettings = { screen = Screen.Settings })
-                else HomeScreen(
+                Screen.Home -> when (tab) {
+                    1 -> ThoughtsScreen()
+                    2 -> MusicScreen(
+                        hasAccess = MediaLog.hasAccess(context),
+                        onGrantAccess = {
+                            context.startActivity(
+                                Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        },
+                    )
+                    3 -> ReflectScreen(onSettings = { screen = Screen.Settings })
+                    else -> HomeScreen(
                     states = states,
                     pending = pending,
                     proposals = pendingProposals,
@@ -295,12 +305,14 @@ private fun App(startTab: Int, onAskNotifications: () -> Unit, onAskHealth: () -
                             JournalStore.exportText() +
                                 "## signals.jsonl\n" + SignalStore.exportText() +
                                 "## app-usage.jsonl\n" + AppUsageLog.exportText() +
+                                "## music.jsonl\n" + MusicStore.exportText() +
                                 "## thoughts\n" + ThoughtStore.exportText(),
                         )
                     },
                     onFixBattery = { requestUnrestricted(context) },
                     onFixNotifications = onAskNotifications,
                 )
+                }
 
                 Screen.Settings -> {
                     BackHandler { screen = Screen.Home }

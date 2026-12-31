@@ -11,12 +11,12 @@ import android.service.notification.NotificationListenerService
 import java.time.LocalDate
 
 /**
- * Counts how music is listened to: tracks started, tracks skipped, and long-form plays
- * (podcasts, mixes). Fewer skips and more letting-it-play is a sign of a mindful stretch.
+ * Tracks music listened to through active media sessions (Spotify, YouTube Music, etc.):
+ * song title/artist/album, real play time (excluding pauses), skips, long-form plays,
+ * and repeat plays.
  *
  * It's a notification listener only because that's what Android requires to see media
- * sessions from other apps. It never reads notifications, and it doesn't record what you
- * listen to — only counts.
+ * sessions from other apps. It never reads chat/message notifications.
  */
 class MediaListener : NotificationListenerService() {
 
@@ -25,6 +25,7 @@ class MediaListener : NotificationListenerService() {
     private val sessionsChanged = MediaSessionManager.OnActiveSessionsChangedListener { list -> sync(list.orEmpty()) }
 
     override fun onListenerConnected() {
+        MusicStore.init(this)
         val m = getSystemService(MediaSessionManager::class.java)
         msm = m
         val me = ComponentName(this, MediaListener::class.java)
@@ -36,13 +37,13 @@ class MediaListener : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         runCatching { msm?.removeOnActiveSessionsChangedListener(sessionsChanged) }
-        trackers.values.forEach { it.release() }
+        trackers.values.forEach { it.flushAndRelease() }
         trackers.clear()
     }
 
     private fun sync(controllers: List<MediaController>) {
         val live = controllers.associateBy { MediaSession.TokenKey(it.sessionToken.hashCode(), it.packageName) }
-        (trackers.keys - live.keys).forEach { trackers.remove(it)?.release() }
+        (trackers.keys - live.keys).forEach { trackers.remove(it)?.flushAndRelease() }
         live.forEach { (k, c) -> if (k !in trackers) trackers[k] = Tracker(this, c) }
     }
 
@@ -51,61 +52,172 @@ class MediaListener : NotificationListenerService() {
     }
 
     /**
-     * Follows one player. On a track change it decides whether the previous track was
-     * skipped: it counts as a skip when playback got no closer than [SKIP_MARGIN_MS] to
-     * the end. Position is tracked as the furthest point reached, so a state update that
-     * belongs to the *next* track (position 0) can't make a finished track look skipped.
+     * Follows one player session. Accumulates actual playing time (`STATE_PLAYING`),
+     * attributes skips to the day the track started, detects back-to-back repeats, and
+     * flushes play time without false skips when a session closes or disconnects.
      */
     private class Tracker(private val ctx: Context, private val c: MediaController) : MediaController.Callback() {
         private var key: String? = null
+        private var title: String = ""
+        private var artist: String = ""
+        private var album: String = ""
         private var durationMs = 0L
         private var furthestMs = 0L
+        private var playedMs = 0L
+        private var playingSinceElapsedMs: Long? = null
+        private var startedDate: LocalDate = LocalDate.now()
+        private var countedStart = false
+        private var flushed = false
         private var state: PlaybackState? = null
 
         init {
-            // Adopt whatever is already playing without counting it: the listener reconnects
-            // whenever the process restarts, and that isn't you starting a track.
-            key = c.metadata?.let(::keyOf)
-            durationMs = c.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+            // Adopt whatever is already loaded without inflating play count on reconnect.
+            c.metadata?.let { loadMeta(it, startedNow = false) }
             state = c.playbackState
+            if (state?.state == PlaybackState.STATE_PLAYING) {
+                playingSinceElapsedMs = SystemClock.elapsedRealtime()
+            }
             c.registerCallback(this)
         }
 
-        fun release() = c.unregisterCallback(this)
+        fun flushAndRelease() {
+            finishCurrent(endedByTrackChange = false)
+            runCatching { c.unregisterCallback(this) }
+        }
+
+        override fun onSessionDestroyed() {
+            finishCurrent(endedByTrackChange = false)
+        }
 
         override fun onPlaybackStateChanged(s: PlaybackState?) {
-            advance()
+            val nowElapsed = SystemClock.elapsedRealtime()
+            advance(nowElapsed)
+
+            val prevPos = state?.position ?: 0L
+            val nextPos = s?.position ?: 0L
+            val isRepeat = key != null &&
+                durationMs >= MIN_JUDGED_MS &&
+                furthestMs >= durationMs / 2 &&
+                prevPos > REPEAT_DROP_MS &&
+                nextPos in 0..REPEAT_START_WINDOW_MS &&
+                s?.state == PlaybackState.STATE_PLAYING
+
+            if (isRepeat) {
+                finishCurrent(endedByTrackChange = true)
+                startedDate = LocalDate.now()
+                furthestMs = nextPos
+                playedMs = 0L
+                flushed = false
+                countedStart = true
+                MediaLog.add(ctx, startedDate, started = 1, longForm = if (durationMs >= LONG_FORM_MS) 1 else 0)
+            }
+
             state = s
+            playingSinceElapsedMs = if (s?.state == PlaybackState.STATE_PLAYING) nowElapsed else null
         }
 
         override fun onMetadataChanged(m: MediaMetadata?) {
-            val newKey = m?.let(::keyOf)
-            if (newKey == null || newKey == key) return
-            advance()
-            key?.let { finishPrevious() }
-            key = newKey
-            durationMs = m.getLong(MediaMetadata.METADATA_KEY_DURATION)
-            furthestMs = 0L
-            MediaLog.add(ctx, LocalDate.now(), started = 1, longForm = if (durationMs >= LONG_FORM_MS) 1 else 0)
+            val newKey = m?.let(::keyOf) ?: return
+            if (newKey == key) {
+                // Sometimes players populate duration/album slightly after title.
+                val d = m.getLong(MediaMetadata.METADATA_KEY_DURATION)
+                if (d > 0L) durationMs = d
+                val al = m.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty().trim()
+                if (al.isNotBlank()) album = al
+                return
+            }
+            val nowElapsed = SystemClock.elapsedRealtime()
+            advance(nowElapsed)
+            finishCurrent(endedByTrackChange = true)
+            loadMeta(m, startedNow = true)
+            if (state?.state == PlaybackState.STATE_PLAYING) {
+                playingSinceElapsedMs = nowElapsed
+            }
         }
 
-        private fun keyOf(m: MediaMetadata) =
-            listOf(m.getString(MediaMetadata.METADATA_KEY_TITLE), m.getString(MediaMetadata.METADATA_KEY_ARTIST))
-                .joinToString("|")
+        private fun loadMeta(m: MediaMetadata, startedNow: Boolean) {
+            key = keyOf(m)
+            title = m.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().trim()
+            artist = m.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty().trim()
+            album = m.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty().trim()
+            durationMs = m.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
+            furthestMs = 0L
+            playedMs = 0L
+            startedDate = LocalDate.now()
+            flushed = false
+            countedStart = startedNow
+            if (startedNow) {
+                MediaLog.add(ctx, startedDate, started = 1, longForm = if (durationMs >= LONG_FORM_MS) 1 else 0)
+            }
+        }
 
-        /** Push [furthestMs] forward to where the last known playing state would be now. */
-        private fun advance() {
+        private fun keyOf(m: MediaMetadata): String? {
+            val t = m.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty().trim()
+            val a = m.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty().trim()
+            if (t.isBlank() && a.isBlank()) return null
+            return "$t|$a"
+        }
+
+        /** Push [furthestMs] and [playedMs] forward to [nowElapsed]. */
+        private fun advance(nowElapsed: Long) {
+            val since = playingSinceElapsedMs
+            if (since != null && nowElapsed > since) {
+                val delta = (nowElapsed - since).coerceAtMost(MAX_SEGMENT_MS)
+                playedMs += delta
+                playingSinceElapsedMs = nowElapsed
+            }
             val s = state ?: return
             val pos = if (s.state == PlaybackState.STATE_PLAYING) {
-                s.position + ((SystemClock.elapsedRealtime() - s.lastPositionUpdateTime) * s.playbackSpeed).toLong()
+                s.position + ((nowElapsed - s.lastPositionUpdateTime) * s.playbackSpeed).toLong()
             } else s.position
             if (pos > furthestMs) furthestMs = pos
         }
 
-        private fun finishPrevious() {
-            // Unknown or very short durations (ads, previews) can't be judged.
-            if (durationMs < MIN_JUDGED_MS) return
-            if (furthestMs < durationMs - SKIP_MARGIN_MS) MediaLog.add(ctx, LocalDate.now(), skipped = 1)
+        private fun finishCurrent(endedByTrackChange: Boolean) {
+            if (key == null || flushed) return
+            advance(SystemClock.elapsedRealtime())
+            playingSinceElapsedMs = null
+
+            val cappedPlayed = if (durationMs > 0L) {
+                playedMs.coerceAtMost(durationMs + PLAYED_CAP_MARGIN_MS)
+            } else playedMs.coerceAtMost(MAX_SEGMENT_MS)
+
+            val skipped = endedByTrackChange &&
+                durationMs >= MIN_JUDGED_MS &&
+                furthestMs < durationMs - SKIP_MARGIN_MS
+
+            if (!countedStart && cappedPlayed < MIN_RECORD_MS && !skipped) {
+                flushed = true
+                return
+            }
+
+            if (cappedPlayed > 0L || skipped) {
+                MediaLog.add(
+                    ctx,
+                    startedDate,
+                    skipped = if (skipped) 1 else 0,
+                    playMs = cappedPlayed,
+                )
+            }
+
+            if (title.isNotBlank() && (cappedPlayed >= MIN_RECORD_MS || skipped)) {
+                MusicStore.record(
+                    ctx,
+                    MusicPlay(
+                        t = MusicStore.stamp(),
+                        date = startedDate.toString(),
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        app = c.packageName.orEmpty(),
+                        durationMs = durationMs,
+                        playedMs = cappedPlayed,
+                        skipped = skipped,
+                        longForm = durationMs >= LONG_FORM_MS,
+                    ),
+                )
+            }
+            flushed = true
         }
     }
 
@@ -113,6 +225,11 @@ class MediaListener : NotificationListenerService() {
         const val SKIP_MARGIN_MS = 20_000L
         const val MIN_JUDGED_MS = 60_000L
         const val LONG_FORM_MS = 20 * 60_000L
+        private const val MIN_RECORD_MS = 3_000L
+        private const val REPEAT_DROP_MS = 15_000L
+        private const val REPEAT_START_WINDOW_MS = 5_000L
+        private const val PLAYED_CAP_MARGIN_MS = 60_000L
+        private const val MAX_SEGMENT_MS = 4 * 60 * 60_000L
 
         fun component(ctx: Context) = ComponentName(ctx, MediaListener::class.java)
     }
@@ -122,24 +239,37 @@ class MediaListener : NotificationListenerService() {
 object MediaLog {
     private const val PREFS = "media_log"
 
-    data class Day(val started: Int, val skipped: Int, val longForm: Int)
+    data class Day(val started: Int, val skipped: Int, val longForm: Int, val playMs: Long = 0L)
 
     @Synchronized
-    fun add(ctx: Context, day: LocalDate, started: Int = 0, skipped: Int = 0, longForm: Int = 0) {
+    fun add(
+        ctx: Context,
+        day: LocalDate,
+        started: Int = 0,
+        skipped: Int = 0,
+        longForm: Int = 0,
+        playMs: Long = 0L,
+    ) {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val d = day.toString()
         p.edit()
             .putInt("$d:started", p.getInt("$d:started", 0) + started)
             .putInt("$d:skipped", p.getInt("$d:skipped", 0) + skipped)
             .putInt("$d:long", p.getInt("$d:long", 0) + longForm)
+            .putLong("$d:play_ms", p.getLong("$d:play_ms", 0L) + playMs)
             .apply()
     }
 
     fun read(ctx: Context, day: LocalDate): Day? {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val d = day.toString()
-        if (!p.contains("$d:started")) return null
-        return Day(p.getInt("$d:started", 0), p.getInt("$d:skipped", 0), p.getInt("$d:long", 0))
+        if (!p.contains("$d:started") && !p.contains("$d:skipped") && !p.contains("$d:play_ms")) return null
+        return Day(
+            started = p.getInt("$d:started", 0),
+            skipped = p.getInt("$d:skipped", 0),
+            longForm = p.getInt("$d:long", 0),
+            playMs = p.getLong("$d:play_ms", 0L),
+        )
     }
 
     /** Whether Android has granted notification access, which is what media sessions need. */

@@ -7,6 +7,7 @@ import com.fugazi.app.evolve.PolicyStore
 import com.fugazi.app.journal.CheckIns
 import com.fugazi.app.journal.JournalStore
 import com.fugazi.app.journal.ThoughtStore
+import com.fugazi.app.sense.MusicStore
 import com.fugazi.app.sense.SignalStore
 
 class FugaziApp : Application() {
@@ -14,6 +15,7 @@ class FugaziApp : Application() {
         super.onCreate()
         JournalStore.init(this)
         SignalStore.init(this)
+        MusicStore.init(this)
         ThoughtStore.init(this)
         Reflector.init(this)
         AppUsageLog.init(this)

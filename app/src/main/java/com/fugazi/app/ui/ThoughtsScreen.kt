@@ -214,7 +214,10 @@ private fun SignalLine(s: DaySignals, color: Color) {
         s.wake?.let { "woke ${it.take(5)}" },
         s.steps?.let { "%,d steps".format(it) },
         s.longestWalkMin?.takeIf { it > 0 }?.let { "walked $it min" },
-        s.tracks?.takeIf { it > 0 }?.let { "skipped ${s.skips ?: 0}/$it songs" },
+        s.tracks?.takeIf { it > 0 }?.let {
+            val dur = s.musicMin?.takeIf { m -> m > 0 }?.let { m -> " · ${m}m" }.orEmpty()
+            "skipped ${s.skips ?: 0}/$it songs$dur"
+        },
     )
     if (parts.isEmpty()) return
     Text(
